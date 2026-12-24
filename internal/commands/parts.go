@@ -93,7 +93,7 @@ ORDER BY ` + orderCol + ` DESC` + topClause
 		if err != nil {
 			return err
 		}
-		printTimingFooter(res.Summary)
+		printResultNotes(res)
 		return output.PrintData("parts.list", res.Body, jsonFlag, jqFlag)
 	},
 }
@@ -146,7 +146,7 @@ ORDER BY database, table, name
 		if err != nil {
 			return err
 		}
-		printTimingFooter(res.Summary)
+		printResultNotes(res)
 		return output.PrintData("parts.detached.list", res.Body, jsonFlag, jqFlag)
 	},
 }

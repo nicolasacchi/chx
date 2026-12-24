@@ -50,7 +50,7 @@ ORDER BY queue_size DESC, database, table
 		if err != nil {
 			return err
 		}
-		printTimingFooter(res.Summary)
+		printResultNotes(res)
 		return output.PrintData("replicas.list", res.Body, jsonFlag, jqFlag)
 	},
 }
@@ -100,7 +100,7 @@ ORDER BY last_attempt_time DESC
 		if err != nil {
 			return err
 		}
-		printTimingFooter(res.Summary)
+		printResultNotes(res)
 		return output.PrintData("replication_queue.list", res.Body, jsonFlag, jqFlag)
 	},
 }

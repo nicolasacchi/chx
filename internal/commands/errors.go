@@ -42,7 +42,7 @@ ORDER BY value DESC
 		if err != nil {
 			return err
 		}
-		printTimingFooter(res.Summary)
+		printResultNotes(res)
 		return output.PrintData("errors.top", res.Body, jsonFlag, jqFlag)
 	},
 }
@@ -72,7 +72,7 @@ var warningsListCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		printTimingFooter(res.Summary)
+		printResultNotes(res)
 		return output.PrintData("warnings.list", res.Body, jsonFlag, jqFlag)
 	},
 }

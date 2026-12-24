@@ -73,7 +73,7 @@ ORDER BY create_time DESC
 		if err != nil {
 			return err
 		}
-		printTimingFooter(res.Summary)
+		printResultNotes(res)
 		return output.PrintData("mutations.list", res.Body, jsonFlag, jqFlag)
 	},
 }

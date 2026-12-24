@@ -45,7 +45,7 @@ ORDER BY name
 		if err != nil {
 			return err
 		}
-		printTimingFooter(res.Summary)
+		printResultNotes(res)
 		return output.PrintData("metrics.list", res.Body, jsonFlag, jqFlag)
 	},
 }
@@ -91,7 +91,7 @@ ORDER BY value DESC
 		if err != nil {
 			return err
 		}
-		printTimingFooter(res.Summary)
+		printResultNotes(res)
 		return output.PrintData("events.top", res.Body, jsonFlag, jqFlag)
 	},
 }
@@ -131,7 +131,7 @@ ORDER BY name
 		if err != nil {
 			return err
 		}
-		printTimingFooter(res.Summary)
+		printResultNotes(res)
 		return output.PrintData("async_metrics.list", res.Body, jsonFlag, jqFlag)
 	},
 }

@@ -42,7 +42,7 @@ ORDER BY d.name
 		if err != nil {
 			return err
 		}
-		printTimingFooter(res.Summary)
+		printResultNotes(res)
 		return output.PrintData("databases.list", res.Body, jsonFlag, jqFlag)
 	},
 }

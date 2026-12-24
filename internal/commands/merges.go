@@ -45,7 +45,7 @@ ORDER BY elapsed DESC
 		if err != nil {
 			return err
 		}
-		printTimingFooter(res.Summary)
+		printResultNotes(res)
 		return output.PrintData("merges.list", res.Body, jsonFlag, jqFlag)
 	},
 }

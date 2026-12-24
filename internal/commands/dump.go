@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -38,7 +39,10 @@ Output layout:
         <db>/<table>.<ext>[.gz]        data in --format (Native | Parquet | JSONEachRow | TSV)
 
 Streaming: data is piped from the SQL endpoint straight to disk (no in-memory
-buffering) via SQLClient.Stream, so multi-GB tables don't OOM chx.
+buffering) via SQLClient.Stream, so multi-GB tables don't OOM chx. A data file
+gets its final name only when the server has sent the whole table: if a query
+fails half way, the partial file is removed, chx stops with an error and no
+manifest is written.
 
 Important caveat about ClickHouse Cloud backups
 -----------------------------------------------
@@ -263,12 +267,26 @@ func dumpTableData(c *client.SQLClient, t dumpTableInfo, outRoot string) (string
 	}
 	path := filepath.Join(outRoot, t.database, fname)
 
-	f, err := os.Create(path)
-	if err != nil {
-		return "", 0, err
+	n, err := streamTableToFile(c, t, path, false)
+	if errors.Is(err, client.ErrUnverifiedEnd) {
+		// An old server, and a last row that reads like an error: export the table
+		// again and let the server report the outcome as an HTTP status.
+		n, err = streamTableToFile(c, t, path, true)
 	}
-	defer f.Close()
+	if err != nil {
+		return "", n, err
+	}
+	return path, n, nil
+}
 
+// streamTableToFile writes the table to path through a ".partial" file, so that
+// path never holds an incomplete table.
+func streamTableToFile(c *client.SQLClient, t dumpTableInfo, path string, waitEnd bool) (int64, error) {
+	partial := path + ".partial"
+	f, err := os.Create(partial)
+	if err != nil {
+		return 0, err
+	}
 	counter := &countingWriter{w: f}
 	var dst io.Writer = counter
 	var gz *gzip.Writer
@@ -282,18 +300,25 @@ func dumpTableData(c *client.SQLClient, t dumpTableInfo, outRoot string) (string
 		strings.ReplaceAll(t.name, "`", "``"),
 		dumpFormat)
 	_, err = c.Stream(ctx(), sql, client.SQLOptions{
-		Format:        dumpFormat,
-		MaxResultRows: 0, // 0 = no cap; dumps need everything
+		Format:         dumpFormat,
+		MaxResultRows:  0, // 0 = no cap; dumps need everything
+		WaitEndOfQuery: waitEnd,
 	}, dst)
 	if gz != nil {
 		if cerr := gz.Close(); cerr != nil && err == nil {
 			err = fmt.Errorf("gzip close: %w", cerr)
 		}
 	}
-	if err != nil {
-		return "", counter.n, err
+	if cerr := f.Close(); cerr != nil && err == nil {
+		err = cerr
 	}
-	return path, counter.n, nil
+	if err == nil {
+		err = os.Rename(partial, path)
+	}
+	if err != nil {
+		_ = os.Remove(partial)
+	}
+	return counter.n, err
 }
 
 // countingWriter wraps an io.Writer to track total bytes written.

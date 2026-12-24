@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -17,8 +18,10 @@ func main() {
 	}
 }
 
+// exitCode looks through wrapped errors: dump adds the table name to them.
 func exitCode(err error) int {
-	if ec, ok := err.(interface{ ExitCode() int }); ok {
+	var ec interface{ ExitCode() int }
+	if errors.As(err, &ec) {
 		return ec.ExitCode()
 	}
 	return 1

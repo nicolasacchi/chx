@@ -44,9 +44,13 @@ gjson --jq operates on the whole buffer (e.g., 'data.0.col', 'data.#.name').`,
 
 		res, err := c.Query(ctx(), args[0], opts)
 		if err != nil {
+			// The query failed after some rows were sent: show them, then fail.
+			if res != nil && opts.Format != "JSON" && len(res.Body) > 0 {
+				_ = output.PrintRaw(res.Body)
+			}
 			return err
 		}
-		printTimingFooter(res.Summary)
+		printResultNotes(res)
 
 		if ndjsonFlag {
 			return output.PrintRaw(res.Body)

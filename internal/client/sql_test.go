@@ -23,7 +23,7 @@ func TestBuildParams_DefaultReadonly(t *testing.T) {
 	want := map[string]string{
 		"default_format":                        "JSON",
 		"query_id":                              "abc123",
-		"http_write_exception_in_output_format": "1",
+		"http_write_exception_in_output_format": "0",
 		"enable_http_compression":               "1",
 		"readonly":                              "2",
 		"max_result_rows":                       "1000",
