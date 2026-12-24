@@ -482,7 +482,8 @@ func readResponseBody(resp *http.Response) ([]byte, error) {
 // http_write_exception_in_output_format=0, so this is for servers where the
 // setting is forced to 1. Other formats are handled in midstream.go.
 func exceptionFromBody(body []byte, format, queryID string) *CHException {
-	// Only the envelope has a top-level `exception` that cannot be a column.
+	// In the envelope a top-level `exception` cannot be a column. JSONColumns has
+	// its columns at the top level, but their values are arrays, never a string.
 	switch format {
 	case "JSON", "JSONStrings", "JSONColumns", "JSONColumnsWithMetadata", "JSONCompact":
 		// fall through
@@ -490,7 +491,7 @@ func exceptionFromBody(body []byte, format, queryID string) *CHException {
 		return nil
 	}
 	r := gjson.GetBytes(body, "exception")
-	if !r.Exists() {
+	if r.Type != gjson.String {
 		return nil
 	}
 	return newCHException(r.String(), queryID)

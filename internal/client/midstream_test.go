@@ -265,3 +265,15 @@ func TestLimitReached(t *testing.T) {
 		}
 	}
 }
+
+// JSONColumns has the columns at the top level, so system.query_log.exception
+// looks like the field of the JSON envelope, except that it is an array.
+func TestExceptionFromBody_JSONColumns(t *testing.T) {
+	if chx := exceptionFromBody([]byte(`{"exception": ["`+errText+`", ""]}`), "JSONColumns", "qid"); chx != nil {
+		t.Errorf("a column named exception was read as an error: %v", chx)
+	}
+	chx := exceptionFromBody([]byte(`{"a": [1], "exception": "`+errText+`"}`), "JSONColumns", "qid")
+	if chx == nil || chx.Code != 241 {
+		t.Errorf("want CHException 241, got %v", chx)
+	}
+}
