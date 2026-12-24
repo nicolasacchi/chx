@@ -56,6 +56,16 @@ func shouldRetrySQLStatus(code int, write bool) bool {
 	return ShouldRetryStatus(code)
 }
 
+// shouldRetryCloudStatus is the same rule for the Cloud API. After a 5xx on a
+// POST or PATCH the change may have been applied (POST /services creates a billed
+// service), so it is surfaced rather than re-sent.
+func shouldRetryCloudStatus(method string, code int) bool {
+	if method == http.MethodPost || method == http.MethodPatch {
+		return code == http.StatusTooManyRequests
+	}
+	return ShouldRetryStatus(code)
+}
+
 // retryMethodFor maps a SQL request's write-ness to the HTTP method clicore's
 // retry policy should reason about. Reads are POST-on-the-wire but idempotent,
 // so they advertise GET (retry transient network errors); writes advertise their
