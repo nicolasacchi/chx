@@ -155,7 +155,7 @@ func (c *CloudClient) Do(ctx context.Context, method, path string, body any) ([]
 		if attempt > 0 {
 			delay := BackoffDelay(lastErr, attempt)
 			if c.verbose {
-				fmt.Fprintf(VerboseStderr(), "chx-cloud: retry %d/%d after %s\n", attempt, MaxRetries, delay)
+				_, _ = fmt.Fprintf(VerboseStderr(), "chx-cloud: retry %d/%d after %s\n", attempt, MaxRetries, delay)
 			}
 			select {
 			case <-ctx.Done():
@@ -179,7 +179,7 @@ func (c *CloudClient) Do(ctx context.Context, method, path string, body any) ([]
 		}
 
 		if c.verbose {
-			fmt.Fprintf(VerboseStderr(), "chx-cloud: %s %s\n", method, full)
+			_, _ = fmt.Fprintf(VerboseStderr(), "chx-cloud: %s %s\n", method, full)
 		}
 
 		resp, err := c.http.Do(req)
@@ -197,7 +197,7 @@ func (c *CloudClient) Do(ctx context.Context, method, path string, body any) ([]
 		_ = resp.Body.Close()
 
 		if c.verbose {
-			fmt.Fprintf(VerboseStderr(), "chx-cloud: -> %d (%d bytes, tokens=%.1f)\n",
+			_, _ = fmt.Fprintf(VerboseStderr(), "chx-cloud: -> %d (%d bytes, tokens=%.1f)\n",
 				resp.StatusCode, len(respBody), c.limiter.Tokens())
 		}
 

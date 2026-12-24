@@ -186,7 +186,7 @@ func (c *SQLClient) query(ctx context.Context, sql string, opts SQLOptions) (*SQ
 		if attempt > 0 {
 			delay := BackoffDelay(lastErr, attempt)
 			if c.verbose {
-				fmt.Fprintf(VerboseStderr(), "chx: retry %d/%d after %s\n", attempt, MaxRetries, delay)
+				_, _ = fmt.Fprintf(VerboseStderr(), "chx: retry %d/%d after %s\n", attempt, MaxRetries, delay)
 			}
 			select {
 			case <-ctx.Done():
@@ -205,7 +205,7 @@ func (c *SQLClient) query(ctx context.Context, sql string, opts SQLOptions) (*SQ
 		req.Header.Set("Content-Type", "text/plain; charset=utf-8")
 
 		if c.verbose {
-			fmt.Fprintf(VerboseStderr(), "chx: POST %s [query_id=%s]\n", full, opts.QueryID)
+			_, _ = fmt.Fprintf(VerboseStderr(), "chx: POST %s [query_id=%s]\n", full, opts.QueryID)
 		}
 
 		resp, err := c.http.Do(req)
@@ -225,7 +225,7 @@ func (c *SQLClient) query(ctx context.Context, sql string, opts SQLOptions) (*SQ
 		_ = resp.Body.Close()
 
 		if c.verbose {
-			fmt.Fprintf(VerboseStderr(), "chx: -> %d (%d bytes)\n", resp.StatusCode, len(body))
+			_, _ = fmt.Fprintf(VerboseStderr(), "chx: -> %d (%d bytes)\n", resp.StatusCode, len(body))
 		}
 
 		// Server-side error (HTTP 4xx/5xx)
@@ -329,7 +329,7 @@ func (c *SQLClient) Stream(ctx context.Context, sql string, opts SQLOptions, dst
 		if attempt > 0 {
 			delay := BackoffDelay(lastErr, attempt)
 			if c.verbose {
-				fmt.Fprintf(VerboseStderr(), "chx: stream retry %d/%d after %s\n", attempt, MaxRetries, delay)
+				_, _ = fmt.Fprintf(VerboseStderr(), "chx: stream retry %d/%d after %s\n", attempt, MaxRetries, delay)
 			}
 			select {
 			case <-ctx.Done():
@@ -348,7 +348,7 @@ func (c *SQLClient) Stream(ctx context.Context, sql string, opts SQLOptions, dst
 		req.Header.Set("Content-Type", "text/plain; charset=utf-8")
 
 		if c.verbose {
-			fmt.Fprintf(VerboseStderr(), "chx: POST (stream) %s [query_id=%s]\n", full, opts.QueryID)
+			_, _ = fmt.Fprintf(VerboseStderr(), "chx: POST (stream) %s [query_id=%s]\n", full, opts.QueryID)
 		}
 
 		resp, err := c.http.Do(req)
@@ -419,7 +419,7 @@ func (c *SQLClient) Stream(ctx context.Context, sql string, opts SQLOptions, dst
 			summaryHeader = resp.Trailer.Get("X-ClickHouse-Summary")
 		}
 		if c.verbose {
-			fmt.Fprintf(VerboseStderr(), "chx: -> %d (streamed)\n", resp.StatusCode)
+			_, _ = fmt.Fprintf(VerboseStderr(), "chx: -> %d (streamed)\n", resp.StatusCode)
 		}
 		return parseSummary(summaryHeader), nil
 	}
