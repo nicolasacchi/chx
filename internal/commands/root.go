@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/nicolasacchi/clicore/cobrahelp"
 	cliout "github.com/nicolasacchi/clicore/output"
 
 	"github.com/nicolasacchi/chx/internal/client"
@@ -72,7 +73,7 @@ func defaultRowLimit() int {
 }
 
 // Execute runs the root command.
-func Execute() error { return rootCmd.Execute() }
+func Execute() error { return cobrahelp.Execute(rootCmd) }
 
 func init() {
 	pf := rootCmd.PersistentFlags()
@@ -99,7 +100,7 @@ func init() {
 	pf.BoolVar(&timingFlag, "timing", false, "Print X-ClickHouse-Summary footer to stderr (off by default)")
 
 	// Behavior
-	pf.IntVar(&limitFlag, "limit", defaultRowLimit(), "Server-side cap via max_result_rows (0 disables)")
+	pf.IntVar(&limitFlag, "limit", defaultRowLimit(), "Server-side cap via max_result_rows (0 disables); a note on stderr says when it is reached")
 	pf.StringVar(&timeoutFlag, "timeout", "60s", "HTTP timeout (e.g. 60s, 2m). Default 60s for Cloud cold-boot.")
 	pf.BoolVar(&yesFlag, "yes", false, "Confirm destructive operations")
 	pf.BoolVar(&writeFlag, "write", false, "Strip readonly=2 + max_result_rows URL params (server-side grants still enforce). Requires --yes for typed write commands.")
@@ -153,12 +154,19 @@ func getSQLClient() (*client.SQLClient, *config.Credentials, error) {
 	return c, creds, nil
 }
 
-// printTimingFooter writes the X-ClickHouse-Summary footer to stderr if --timing is set.
-func printTimingFooter(s client.CHSummary) {
-	if !timingFlag {
-		return
+// printResultNotes writes what belongs to a result but not to stdout: a note
+// when the row cap may have cut it, and the X-ClickHouse-Summary footer if
+// --timing is set.
+func printResultNotes(res *client.SQLResult) {
+	switch {
+	case res.LimitReached():
+		fmt.Fprintf(os.Stderr, "note: result reached the cap of %d rows, more rows may exist; raise --limit, or use --limit 0 for all of them\n", res.Limit)
+	case res.Limit > 0 && res.Rows < 0:
+		fmt.Fprintf(os.Stderr, "note: results are capped at %d rows and chx cannot count the rows of this format; use --limit 0 for all of them\n", res.Limit)
 	}
-	fmt.Fprintln(os.Stderr, s.Format())
+	if timingFlag {
+		fmt.Fprintln(os.Stderr, res.Summary.Format())
+	}
 }
 
 // getCloudClient resolves credentials and constructs a Cloud Mgmt API client.

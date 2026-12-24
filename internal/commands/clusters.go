@@ -46,7 +46,7 @@ ORDER BY cluster, shard_num, replica_num
 		if err != nil {
 			return err
 		}
-		printTimingFooter(res.Summary)
+		printResultNotes(res)
 		return output.PrintData("clusters.list", res.Body, jsonFlag, jqFlag)
 	},
 }

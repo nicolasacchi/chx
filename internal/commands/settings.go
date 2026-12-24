@@ -42,7 +42,7 @@ ORDER BY name
 		if err != nil {
 			return err
 		}
-		printTimingFooter(res.Summary)
+		printResultNotes(res)
 		return output.PrintData("settings.list", res.Body, jsonFlag, jqFlag)
 	},
 }

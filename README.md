@@ -71,7 +71,8 @@ chx mutations list --running
 chx replicas list
 chx queries log --since 1h --top 10 --by duration_ms
 
-# Raw SQL (server-side cap at --limit 1000 by default)
+# Raw SQL (server-side cap at --limit 1000 by default, 100 when CLAUDECODE is set;
+# a note on stderr says when the cap was reached, --limit 0 removes it)
 chx sql "SELECT count() FROM system.tables"
 chx sql "SELECT * FROM system.numbers LIMIT 5" --format CSV
 chx sql "SELECT 1" -v   # verbose: shows URL params on the wire
@@ -117,7 +118,7 @@ ClickHouse Cloud does **not** expose backup contents for download — `chx servi
 | Goal | Command | Notes |
 |---|---|---|
 | Restore a Cloud-side backup into a **new** service | `chx services backups restore <backup-id> --name … --provider … --region … --tier … --yes` | Calls `POST /services` with `backupId`. Creates a fresh service ID, endpoints, and password. Look up provider/region/tier from `chx services get <source-id>` first. |
-| Take a **local logical export** of a database | `chx dump --db <name> --output <dir>` | Iterates `system.tables`, writes `<db>/<table>.sql` (DDL) + `<db>/<table>.<ext>` (data) + a `manifest.json`. Streams via `SQLClient.Stream` so multi-GB tables don't OOM. |
+| Take a **local logical export** of a database | `chx dump --db <name> --output <dir>` | Iterates `system.tables`, writes `<db>/<table>.sql` (DDL) + `<db>/<table>.<ext>` (data) + a `manifest.json`. Streams via `SQLClient.Stream` so multi-GB tables don't OOM. If a query fails half way, the partial file is removed, chx exits non-zero and no manifest is written. |
 
 `chx dump` is a logical export — not a point-in-time consistent snapshot. For PIT consistency, rely on Cloud-managed backups + `services backups restore`.
 

@@ -11,17 +11,18 @@
 //	default_format=JSON                            (unless caller overrides)
 //	query_id=<uuid-v4>                              (for grepping system.query_log)
 //	readonly=2                                      (unless --write strips it)
-//	http_write_exception_in_output_format=1         (so mid-stream errors land in body)
+//	http_write_exception_in_output_format=0         (so a mid-stream error never looks like a row)
 //	enable_http_compression=1                       (paired with Accept-Encoding: gzip)
 //	max_result_rows=<limit>&result_overflow_mode=break  (unless --write or limit=0)
+//	wait_end_of_query=1                             (--write, or a repeated read; see midstream.go)
 //	database=<name>                                 (when profile sets one)
 //
 // Error model (two distinct types):
 //
 //	APIError      — non-2xx HTTP. Surfaces via APIError.Error()/.ExitCode().
-//	CHException   — HTTP 200 but the response body has an `exception` field
-//	                (FORMAT JSON only — JSONEachRow / NDJSON callers handle it themselves).
-//	                Detected by gjson scan of the response body.
+//	CHException   — an error reported by ClickHouse: an HTTP error with an
+//	                exception code, or HTTP 200 with an error inside the body.
+//	                midstream.go tells the latter from data, for every format.
 package client
 
 import (
@@ -31,6 +32,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -52,7 +54,8 @@ type SQLOptions struct {
 	Format string
 
 	// Server-side row cap. 0 = no cap. Default callers should pass 1000.
-	// Combined with result_overflow_mode=break for silent truncation.
+	// Combined with result_overflow_mode=break: the server cuts the result
+	// without an error, so callers must look at SQLResult.LimitReached.
 	MaxResultRows int
 
 	// QueryID is set by the caller (or auto-generated if empty) so the response
@@ -62,6 +65,10 @@ type SQLOptions struct {
 	// Write disables read-only enforcement (strips readonly=2 + max_result_rows).
 	// Caller is responsible for the --yes gate.
 	Write bool
+
+	// WaitEndOfQuery makes the server finish the query before it answers, so an
+	// error always has an HTTP error status. The server buffers the result.
+	WaitEndOfQuery bool
 
 	// Database overrides the profile-default DB for this request.
 	Database string
@@ -77,6 +84,14 @@ type SQLResult struct {
 	Summary CHSummary // parsed from X-ClickHouse-Summary header (zero value if absent)
 	QueryID string    // X-ClickHouse-Query-Id (server may echo back the one we sent)
 	Format  string    // X-ClickHouse-Format (server-confirmed format)
+	Rows    int64     // rows in Body, -1 when the format does not let chx count them
+	Limit   int       // max_result_rows that was sent, 0 when there was no cap
+}
+
+// LimitReached reports whether the result is as long as the row cap, so rows may
+// be missing. The server cuts at a block boundary: Rows can exceed Limit.
+func (r *SQLResult) LimitReached() bool {
+	return r.Limit > 0 && r.Rows >= int64(r.Limit)
 }
 
 // CHSummary parses the X-ClickHouse-Summary response header.
@@ -139,8 +154,23 @@ func NewSQLClient(host string, port int, secure bool, user, password, database s
 func (c *SQLClient) BaseURL() string { return c.baseURL }
 
 // Query sends sql to the server with the given options and returns the parsed result.
-// Mid-stream exceptions (FORMAT JSON only) surface as *CHException.
+// An error in the middle of the response surfaces as *CHException; the result is
+// then returned too, with the part of the body that was received.
 func (c *SQLClient) Query(ctx context.Context, sql string, opts SQLOptions) (*SQLResult, error) {
+	if opts.Write {
+		// A write cannot be sent again to verify its end, so ask for a real status.
+		opts.WaitEndOfQuery = true
+	}
+	res, err := c.query(ctx, sql, opts)
+	if errors.Is(err, ErrUnverifiedEnd) {
+		opts.WaitEndOfQuery = true
+		opts.QueryID = ""
+		return c.query(ctx, sql, opts)
+	}
+	return res, err
+}
+
+func (c *SQLClient) query(ctx context.Context, sql string, opts SQLOptions) (*SQLResult, error) {
 	if opts.QueryID == "" {
 		opts.QueryID = newQueryID()
 	}
@@ -156,7 +186,7 @@ func (c *SQLClient) Query(ctx context.Context, sql string, opts SQLOptions) (*SQ
 		if attempt > 0 {
 			delay := BackoffDelay(lastErr, attempt)
 			if c.verbose {
-				fmt.Fprintf(VerboseStderr(), "chx: retry %d/%d after %s\n", attempt, MaxRetries, delay)
+				_, _ = fmt.Fprintf(VerboseStderr(), "chx: retry %d/%d after %s\n", attempt, MaxRetries, delay)
 			}
 			select {
 			case <-ctx.Done():
@@ -175,7 +205,7 @@ func (c *SQLClient) Query(ctx context.Context, sql string, opts SQLOptions) (*SQ
 		req.Header.Set("Content-Type", "text/plain; charset=utf-8")
 
 		if c.verbose {
-			fmt.Fprintf(VerboseStderr(), "chx: POST %s [query_id=%s]\n", full, opts.QueryID)
+			_, _ = fmt.Fprintf(VerboseStderr(), "chx: POST %s [query_id=%s]\n", full, opts.QueryID)
 		}
 
 		resp, err := c.http.Do(req)
@@ -191,14 +221,11 @@ func (c *SQLClient) Query(ctx context.Context, sql string, opts SQLOptions) (*SQ
 			continue
 		}
 
-		body, err := readResponseBody(resp)
-		resp.Body.Close()
-		if err != nil {
-			return nil, fmt.Errorf("read response: %w", err)
-		}
+		body, readErr := readResponseBody(resp)
+		_ = resp.Body.Close()
 
 		if c.verbose {
-			fmt.Fprintf(VerboseStderr(), "chx: -> %d (%d bytes)\n", resp.StatusCode, len(body))
+			_, _ = fmt.Fprintf(VerboseStderr(), "chx: -> %d (%d bytes)\n", resp.StatusCode, len(body))
 		}
 
 		// Server-side error (HTTP 4xx/5xx)
@@ -224,28 +251,47 @@ func (c *SQLClient) Query(ctx context.Context, sql string, opts SQLOptions) (*SQ
 			return nil, apiErr
 		}
 
-		// HTTP 200 — but FORMAT JSON may carry an `exception` field at the end.
-		if chx := exceptionFromBody(body, opts.Format, opts.QueryID); chx != nil {
-			// Augment with exception headers if present
-			if name := resp.Header.Get("X-ClickHouse-Exception-Code"); name != "" {
-				if code, perr := strconv.Atoi(name); perr == nil {
-					chx.Code = code
-				}
-			}
-			return nil, chx
-		}
-
 		summary := parseSummary(resp.Header.Get("X-ClickHouse-Summary"))
 		serverQID := resp.Header.Get("X-ClickHouse-Query-Id")
 		if serverQID == "" {
 			serverQID = opts.QueryID
 		}
-		return &SQLResult{
+		res := &SQLResult{
 			Body:    body,
 			Summary: summary,
 			QueryID: serverQID,
 			Format:  resp.Header.Get("X-ClickHouse-Format"),
-		}, nil
+			Rows:    -1,
+		}
+		format := res.Format
+		if format == "" {
+			format = opts.Format
+		}
+
+		// HTTP 200 does not mean success: the error can be inside the body.
+		if chx := exceptionFromBody(body, format, opts.QueryID); chx != nil {
+			if code := codeFromHeader(resp.Header); code != 0 {
+				chx.Code = code
+			}
+			return res, chx
+		}
+		if err := (bodyEnd{
+			header:  resp.Header,
+			format:  opts.Format,
+			tail:    tailOf(body),
+			size:    int64(len(body)),
+			waited:  opts.WaitEndOfQuery,
+			readErr: readErr,
+			queryID: opts.QueryID,
+		}).check(); err != nil {
+			return res, err
+		}
+
+		if !opts.Write {
+			res.Limit = opts.MaxResultRows
+		}
+		res.Rows = countRows(body, format, summary)
+		return res, nil
 	}
 
 	return nil, fmt.Errorf("max retries exceeded: %w", lastErr)
@@ -257,7 +303,10 @@ func (c *SQLClient) Query(ctx context.Context, sql string, opts SQLOptions) (*SQ
 //
 // Retry policy: only network errors and retryable HTTP statuses (429/5xx) before
 // the response body is touched are retried. Once a 200 OK is received, the body
-// is committed to dst and any mid-stream error surfaces verbatim.
+// is committed to dst. An error after that point is returned, and dst then holds
+// a partial result (with the server's error text at its end) that the caller
+// must discard. ErrUnverifiedEnd asks the caller to repeat the query with
+// opts.WaitEndOfQuery and an empty dst.
 //
 // Error handling on non-2xx: the (small) error body is fully read and returned
 // as *APIError or *CHException, same as Query.
@@ -280,7 +329,7 @@ func (c *SQLClient) Stream(ctx context.Context, sql string, opts SQLOptions, dst
 		if attempt > 0 {
 			delay := BackoffDelay(lastErr, attempt)
 			if c.verbose {
-				fmt.Fprintf(VerboseStderr(), "chx: stream retry %d/%d after %s\n", attempt, MaxRetries, delay)
+				_, _ = fmt.Fprintf(VerboseStderr(), "chx: stream retry %d/%d after %s\n", attempt, MaxRetries, delay)
 			}
 			select {
 			case <-ctx.Done():
@@ -299,7 +348,7 @@ func (c *SQLClient) Stream(ctx context.Context, sql string, opts SQLOptions, dst
 		req.Header.Set("Content-Type", "text/plain; charset=utf-8")
 
 		if c.verbose {
-			fmt.Fprintf(VerboseStderr(), "chx: POST (stream) %s [query_id=%s]\n", full, opts.QueryID)
+			_, _ = fmt.Fprintf(VerboseStderr(), "chx: POST (stream) %s [query_id=%s]\n", full, opts.QueryID)
 		}
 
 		resp, err := c.http.Do(req)
@@ -316,7 +365,7 @@ func (c *SQLClient) Stream(ctx context.Context, sql string, opts SQLOptions, dst
 		// Non-2xx: small error body, read fully (matches Query's error path).
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			body, _ := readResponseBody(resp)
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			apiErr := &APIError{
 				StatusCode: resp.StatusCode,
 				Method:     http.MethodPost,
@@ -341,18 +390,27 @@ func (c *SQLClient) Stream(ctx context.Context, sql string, opts SQLOptions, dst
 		if strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip") {
 			gz, err = gzip.NewReader(resp.Body)
 			if err != nil {
-				resp.Body.Close()
+				_ = resp.Body.Close()
 				return CHSummary{}, fmt.Errorf("gzip reader: %w", err)
 			}
 			r = gz
 		}
-		_, copyErr := io.Copy(dst, r)
+		tail := &tailWriter{}
+		_, copyErr := io.Copy(io.MultiWriter(dst, tail), r)
 		if gz != nil {
-			gz.Close()
+			_ = gz.Close()
 		}
-		resp.Body.Close()
-		if copyErr != nil {
-			return CHSummary{}, fmt.Errorf("stream copy: %w", copyErr)
+		_ = resp.Body.Close()
+		if err := (bodyEnd{
+			header:  resp.Header,
+			format:  opts.Format,
+			tail:    tailOf(tail.buf),
+			size:    tail.n,
+			waited:  opts.WaitEndOfQuery,
+			readErr: copyErr,
+			queryID: opts.QueryID,
+		}).check(); err != nil {
+			return CHSummary{}, fmt.Errorf("stream: %w", err)
 		}
 
 		// Summary may arrive as a header or a trailer depending on transfer-encoding.
@@ -361,7 +419,7 @@ func (c *SQLClient) Stream(ctx context.Context, sql string, opts SQLOptions, dst
 			summaryHeader = resp.Trailer.Get("X-ClickHouse-Summary")
 		}
 		if c.verbose {
-			fmt.Fprintf(VerboseStderr(), "chx: -> %d (streamed)\n", resp.StatusCode)
+			_, _ = fmt.Fprintf(VerboseStderr(), "chx: -> %d (streamed)\n", resp.StatusCode)
 		}
 		return parseSummary(summaryHeader), nil
 	}
@@ -374,8 +432,12 @@ func (c *SQLClient) buildParams(opts SQLOptions) url.Values {
 	v := url.Values{}
 	v.Set("default_format", opts.Format)
 	v.Set("query_id", opts.QueryID)
-	v.Set("http_write_exception_in_output_format", "1")
+	v.Set("http_write_exception_in_output_format", "0")
 	v.Set("enable_http_compression", "1")
+
+	if opts.WaitEndOfQuery {
+		v.Set("wait_end_of_query", "1")
+	}
 
 	if !opts.Write {
 		v.Set("readonly", "2")
@@ -409,17 +471,19 @@ func readResponseBody(resp *http.Response) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("gzip reader: %w", err)
 		}
-		defer gr.Close()
+		defer func() { _ = gr.Close() }()
 		r = gr
 	}
 	return io.ReadAll(r)
 }
 
 // exceptionFromBody scans a FORMAT JSON envelope for the `exception` field.
-// Returns nil if no exception (or format isn't JSON-family).
+// Returns nil if no exception (or format isn't such an envelope). chx asks for
+// http_write_exception_in_output_format=0, so this is for servers where the
+// setting is forced to 1. Other formats are handled in midstream.go.
 func exceptionFromBody(body []byte, format, queryID string) *CHException {
-	// Only the `JSON` envelope embeds `exception` predictably.
-	// JSONEachRow puts it as a final line; the caller for --ndjson handles it.
+	// In the envelope a top-level `exception` cannot be a column. JSONColumns has
+	// its columns at the top level, but their values are arrays, never a string.
 	switch format {
 	case "JSON", "JSONStrings", "JSONColumns", "JSONColumnsWithMetadata", "JSONCompact":
 		// fall through
@@ -427,16 +491,10 @@ func exceptionFromBody(body []byte, format, queryID string) *CHException {
 		return nil
 	}
 	r := gjson.GetBytes(body, "exception")
-	if !r.Exists() {
+	if r.Type != gjson.String {
 		return nil
 	}
-	msg := r.String()
-	return &CHException{
-		Code:    parseExceptionCode(msg),
-		Name:    parseExceptionName(msg),
-		Message: msg,
-		QueryID: queryID,
-	}
+	return newCHException(r.String(), queryID)
 }
 
 // exceptionFromHeaders constructs a CHException from response headers when the

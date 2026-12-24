@@ -64,7 +64,7 @@ ORDER BY total_bytes DESC NULLS LAST
 		if err != nil {
 			return err
 		}
-		printTimingFooter(res.Summary)
+		printResultNotes(res)
 		return output.PrintData("tables.list", res.Body, jsonFlag, jqFlag)
 	},
 }

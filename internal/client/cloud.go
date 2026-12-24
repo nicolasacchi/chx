@@ -17,7 +17,7 @@
 // The client returns the raw response body; command-level code unwraps `result`.
 //
 // Rate limit: 10 req / 10 s per key, enforced via CloudRateLimiter (token bucket).
-// Retry: 429 + 5xx via Phase-0 backoff helpers, honoring Retry-After.
+// Retry: 429, and 5xx except for POST/PATCH, honoring Retry-After.
 package client
 
 import (
@@ -38,6 +38,7 @@ const (
 // CloudClient talks to api.clickhouse.cloud/v1 with HTTP Basic + rate limiting.
 type CloudClient struct {
 	http      *http.Client
+	baseURL   string // cloudBaseURL, except in tests
 	keyID     string
 	keySecret string
 	orgID     string // path-scope org, set explicitly or auto-discovered
@@ -53,6 +54,7 @@ func NewCloudClient(keyID, keySecret, orgID string, verbose bool, timeout time.D
 	}
 	return &CloudClient{
 		http:      &http.Client{Timeout: timeout},
+		baseURL:   cloudBaseURL,
 		keyID:     keyID,
 		keySecret: keySecret,
 		orgID:     orgID,
@@ -131,7 +133,7 @@ func (c *CloudClient) Delete(ctx context.Context, path string, body any) ([]byte
 // Do is the workhorse. path may be absolute (/organizations/...) or relative
 // to /v1; both resolve correctly. body is marshalled to JSON if non-nil.
 func (c *CloudClient) Do(ctx context.Context, method, path string, body any) ([]byte, error) {
-	full := cloudBaseURL + ensureLeadingSlash(path)
+	full := c.baseURL + ensureLeadingSlash(path)
 
 	var bodyBytes []byte
 	if body != nil {
@@ -153,7 +155,7 @@ func (c *CloudClient) Do(ctx context.Context, method, path string, body any) ([]
 		if attempt > 0 {
 			delay := BackoffDelay(lastErr, attempt)
 			if c.verbose {
-				fmt.Fprintf(VerboseStderr(), "chx-cloud: retry %d/%d after %s\n", attempt, MaxRetries, delay)
+				_, _ = fmt.Fprintf(VerboseStderr(), "chx-cloud: retry %d/%d after %s\n", attempt, MaxRetries, delay)
 			}
 			select {
 			case <-ctx.Done():
@@ -177,7 +179,7 @@ func (c *CloudClient) Do(ctx context.Context, method, path string, body any) ([]
 		}
 
 		if c.verbose {
-			fmt.Fprintf(VerboseStderr(), "chx-cloud: %s %s\n", method, full)
+			_, _ = fmt.Fprintf(VerboseStderr(), "chx-cloud: %s %s\n", method, full)
 		}
 
 		resp, err := c.http.Do(req)
@@ -192,10 +194,10 @@ func (c *CloudClient) Do(ctx context.Context, method, path string, body any) ([]
 		}
 
 		respBody, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 
 		if c.verbose {
-			fmt.Fprintf(VerboseStderr(), "chx-cloud: -> %d (%d bytes, tokens=%.1f)\n",
+			_, _ = fmt.Fprintf(VerboseStderr(), "chx-cloud: -> %d (%d bytes, tokens=%.1f)\n",
 				resp.StatusCode, len(respBody), c.limiter.Tokens())
 		}
 
@@ -209,7 +211,7 @@ func (c *CloudClient) Do(ctx context.Context, method, path string, body any) ([]
 			URL:        full,
 			Body:       string(respBody),
 		}
-		if ShouldRetryStatus(resp.StatusCode) && attempt < MaxRetries {
+		if shouldRetryCloudStatus(method, resp.StatusCode) && attempt < MaxRetries {
 			lastErr = AsRetryable(apiErr, resp.Header)
 			continue
 		}

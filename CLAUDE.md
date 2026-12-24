@@ -65,7 +65,7 @@ Profiles can configure either surface, both, or one — `chx config doctor` repo
 | `--ndjson` | false | Shortcut for `--format JSONEachRow` (mutually exclusive with `--jq` / `--format`) |
 | `--jq <expr>` | — | gjson filter (NOT real jq) — whole-buffer over JSON `data` |
 | `--timing` | false | Print `X-ClickHouse-Summary` footer to stderr |
-| `--limit N` | 1000 (100 under `CLAUDECODE`) | Server-side cap via `max_result_rows` (0 disables). Agents (`CLAUDECODE=1`) default to 100 so an unbounded `SELECT` doesn't flood context; pass `--limit` explicitly (incl. `--limit 0`) to override. |
+| `--limit N` | 1000 (100 under `CLAUDECODE`) | Server-side cap via `max_result_rows` (0 disables). Agents (`CLAUDECODE=1`) default to 100 so an unbounded `SELECT` doesn't flood context; pass `--limit` explicitly (incl. `--limit 0`) to override. When the cap is reached, a note on stderr says that rows may be missing. |
 | `--timeout <dur>` | 60s | HTTP timeout (Cloud cold-boot tolerance) |
 | `--yes` | false | Confirm destructive operations |
 | `--write` | false | Strip `readonly=2` + `max_result_rows` URL params (server-side grants still enforce). Requires `--yes` for typed write commands. |
@@ -81,12 +81,13 @@ Under default (read-only) flags:
 ```
 default_format=JSON
 query_id=<32-hex-char>
-http_write_exception_in_output_format=1
+http_write_exception_in_output_format=0
 enable_http_compression=1
 readonly=2
 max_result_rows=1000
 result_overflow_mode=break
 database=<X>     (when set)
+wait_end_of_query=1     (--write, or a read that is repeated; see below)
 ```
 
 `--write` strips `readonly=2` + `max_result_rows` + `result_overflow_mode`.
@@ -301,7 +302,7 @@ HTTP exit codes use the fleet-canonical table (`clicore/cierrors.ExitCodeFor`); 
 | Setting | SQL endpoint | Cloud Mgmt API |
 |---------|--------------|----------------|
 | Timeout | 60s (default) | 60s |
-| Retries | 3 on 429 + 5xx + network (reads); writes retry **429 only** | same |
+| Retries | 3 on 429 + 5xx + network (reads); writes retry **429 only** | GET/DELETE same; POST/PATCH retry **429 only** (a 5xx may hide an applied change) |
 | Backoff | Exponential 1s/2s/4s + 0–500 ms jitter, honors `Retry-After` | same |
 | Rate limit | none | token bucket: 1 token/sec, burst 10 (matches 10 req/10s quota) |
 | Compression | `Accept-Encoding: gzip` + `enable_http_compression=1` URL param | none |
@@ -309,7 +310,13 @@ HTTP exit codes use the fleet-canonical table (`clicore/cierrors.ExitCodeFor`); 
 
 ## Mid-stream exception detection (SQL only)
 
-Even on HTTP 200, ClickHouse `FORMAT JSON` may include an `exception` field at the end of the body when an error occurs after streaming started. `chx` scans for this via gjson and surfaces it as `*CHException` (separate from `*APIError` for HTTP-level errors).
+HTTP 200 does not mean that a query succeeded: an error after the first rows arrives inside the body. `internal/client/midstream.go` looks at the end of every SQL response, in all formats, and surfaces the error as `*CHException` (separate from `*APIError` for HTTP-level errors). chx asks for `http_write_exception_in_output_format=0`, so an error never has the shape of a row:
+
+- Servers that send `X-ClickHouse-Exception-Tag` mark the error with a block that carries this random tag. Only that block counts, never similar text in the data.
+- Older servers append plain text (`Code: NNN. DB::Exception: ... (version X)`) or cut the HTTP body. JSON and CSV quote their strings, so bare text there is an error. In other formats (TSV, Native) a row can hold the same text: the read is sent again with `wait_end_of_query=1`, where the HTTP status is reliable. Writes are never repeated; they use `wait_end_of_query=1` from the start.
+- A Parquet body must end with its footer.
+
+`chx sql --ndjson` / `--format X` print the rows that were received, then exit non-zero. `chx dump` writes to `<file>.partial` and renames it when the table is complete; on an error it removes the partial file, exits non-zero and writes no manifest.
 
 `*CHException.ExitCode()` maps:
 - 497, 192–196 (ACCESS_DENIED + auth family) → exit 2
@@ -336,6 +343,7 @@ internal/client/
   errors.go                              # APIError + CHException with ExitCode()
   ratelimit.go                           # Token bucket for Cloud API (golang.org/x/time/rate)
   sql.go                                 # SQL endpoint client (port 8443)
+  midstream.go                           # Errors inside an HTTP 200 body, row counting for the cap note
   sql_test.go                            # URL-param composition + exception parsing tests
   cloud.go                               # Cloud Mgmt API client (api.clickhouse.cloud/v1)
 internal/config/

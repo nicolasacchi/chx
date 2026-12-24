@@ -118,7 +118,7 @@ ORDER BY ` + orderCol + ` DESC` + topClause + `
 		if err != nil {
 			return err
 		}
-		printTimingFooter(res.Summary)
+		printResultNotes(res)
 		return output.PrintData("queries.log", res.Body, jsonFlag, jqFlag)
 	},
 }
@@ -152,7 +152,7 @@ KILL QUERY to chx_ro (see setup.md).`,
 		if err != nil {
 			return err
 		}
-		printTimingFooter(res.Summary)
+		printResultNotes(res)
 		return output.PrintData("queries.kill", res.Body, jsonFlag, jqFlag)
 	},
 }

@@ -49,7 +49,7 @@ ORDER BY name
 		if err != nil {
 			return err
 		}
-		printTimingFooter(res.Summary)
+		printResultNotes(res)
 		return output.PrintData("users.list", res.Body, jsonFlag, jqFlag)
 	},
 }
